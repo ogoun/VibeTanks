@@ -1,0 +1,127 @@
+Я разрабатываю браузерную 2D танковую игру на чистом JavaScript + HTML Canvas. Ниже — полное описание архитектуры, механик и текущего состояния проекта. Все файлы исходного кода приложены к сообщению. Изучи их все перед тем как отвечать на любые вопросы или вносить изменения.
+Файлы проекта (15 штук)
+
+Порядок подключения скриптов в tank.html строго обязателен:
+
+constants.js → utils.js → perlin.js → input.js → effects.js → bullet.js →
+tank.js → tankRenderer.js → terrain.js → obstacles.js → npcAI.js →
+ui.js → game.js → main.js
+
+HTML содержит <canvas id="gameCanvas">, два div-оверлея (#mainMenu с display:flex, #upgradeScreen с display:none), и подключает все 14 JS-файлов по порядку.
+Архитектура
+
+main.js — точка входа. По DOMContentLoaded создаёт canvas на весь экран и new Game(canvas).
+
+constants.js — единый объект CONST со всеми игровыми параметрами: мир (множитель 10), стартовые характеристики танка (speed 1, armor 0, HP 100, damage 25, fireRate 0.5, critMult 0, critChance 0, regen 0.5), границы каждого стата (speed 1–7.6, armor 0–0.98, HP 25–15000, damage 25–15000, fireRate 0.5–18, critMult 0–10, critChance 0–0.8, regen 0.5–100), прирост за skill point, NPC-параметры (max 300, initial 80, spawn interval 0.4s, vision 1600, aggro range 300), пуля (base speed 400, radius 4), размеры танка для рендеринга (body 36×44, turret R=10, barrel 4×20), XP threshold = 1, terrain (chunk 256, noise scale 0.003, 5 октав), препятствия (grid cell 50, 4 типа: wood/stone/metal/cliff с HP, min damage, радиусами, spatial cell 128).
+
+utils.js — объект Utils с хелперами: clamp, dist, angleBetween, angleDiff, randomRange, randomStep, lerp, lerpAngle, lerpColor, rgbStr, totalLevelValue (средний % прокачки по bounded stats), tankColor (серый→фиолетовый→золотой), pointInRect, circleRectCollision.
+
+perlin.js — IIFE-модуль Perlin с методами seed, noise2D, fbm. Используется для генерации terrain и obstacle placement. LCG-based permutation shuffle по seed.
+
+input.js — класс InputManager. Слушает keydown/keyup/mouse events на window. Отслеживает pressed keys (keys[code]), координаты мыши, состояние левой и правой кнопок. Методы: isDown(code), consumeRightClick() (одноразовое обнаружение ПКМ), destroy(). Перехватывает Escape → callback onEscape. Блокирует context menu.
+
+effects.js — класс EffectsManager. Три массива: particles (hit-эффекты), damageNumbers (урон над целью, жёлтый/красный для крита, с горизонтальным разбросом vx), xpNumbers ("+NN% XP" над стрелком, синий с glow, масштабируется по размеру награды, fade in 15% / fade out 30% времени жизни). Методы: addHitEffect, addDamageNumber, addXPNumber, update(dt), draw(ctx, camX, camY).
+
+bullet.js — класс Bullet. Конструктор: ownerId, позиция, угол, damage, critChance, critMult, armor (не используется), скорость танка-владельца. Скорость пули = base + bonusDamage × scale + скорость танка. Хранит travelAngle. isCrit определяется при создании (Math.random < critChance). Методы: getFinalDamage(targetArmor) — применяет крит и броню, update(dt), draw (с trail-эффектом). Не содержит getXPReward — XP считается через Tank.calcXPReward.
+
+tank.js — класс Tank с глобальным счётчиком _tankIdCounter. Поля: id, позиция, isPlayer, alive, stats (speed/armor/hp/maxHp/damage/fireRate/critMult/critChance/regen), xp, skillPoints, level, kills, totalSkillPointsEarned, углы (body/turret/targetTurret), скорость (velX/velY), fireCooldown, currentMoveSpeed, hitAlertTimer/hitAlertAngle, deathTimer, ai, lastHitById. Методы:
+
+    getPixelSpeed() — currentMoveSpeed × SPEED_MULTIPLIER
+    clampStats() — ограничивает все stats по CONST min/max
+    initAsNPC(playerStats) — для каждого стата: lo = max(minVal, playerVal×0.4), hi = min(maxVal, playerVal×maxMul), случайное значение в диапазоне. maxMul разный для каждого стата (speed 1.4, armor 1.0, hp 4, damage 1.6, fireRate 1.4, critMult/critChance/regen 1.2). HP/damage capped at 10000.
+    getPower() — произведение (stat+1) по всем 8 статам
+    static calcXPReward(killer, victim) — victim.getPower() / killer.getPower()
+    addXP(amount) — при XP ≥ threshold: skill point, level++, HP=maxHP
+    canUpgrade(stat), applyUpgrade(stat) — по одному skill point
+    tryFire(angle) — создаёт Bullet с barrel offset
+    onHitBy(bullet) — запоминает hitAlertAngle и lastHitById
+    takeDamage(amount) — уменьшает HP, alive=false при ≤0
+    update(dt) — cooldown, regen, hitAlertTimer, turret lerp
+    canSee(other) — vision range + half-angle cone от turretAngle
+    serialize() / static deserialize(data) — для save/load
+
+tankRenderer.js — объект TankRenderer с методами:
+
+    draw(ctx, tank, camX, camY, isGhost) — отрисовка тела (с гусеницами, бронепластинами по armorSteps), башни (barrel с масштабом от fireRate, muzzle brake, side barrels), HP/XP bars сверху
+    drawDeath(ctx, tank, camX, camY) — анимация смерти (расширяющиеся круги + частицы)
+    Цвет танка определяется через totalLevelValue → tankColor (серый → фиолетовый → золотой)
+
+terrain.js — класс Terrain. Генерирует ground через 4 слоя Perlin-шума (elevation, moisture, detail, rocky). Создаёт canvas-чанки (256px), кэширует, рисует видимые. Цветовая палитра: тёмно-зелёный/коричневый в зависимости от elevation/moisture/rocky. Overlay grid. Метод cleanup удаляет дальние чанки.
+
+obstacles.js — два класса:
+
+Obstacle — x, y, type (enum ObsType: WOOD/STONE/METAL/CLIFF), radius, verts (полигон), rotation, alive, hp/maxHp, minDmg. Декорации генерируются детерминированным RNG по seed (planks/knots для wood, cracks/moss для stone, rivets/bolts/rust для metal, strata/lichens для cliff). Визуал запекается в off-screen canvas (_bakeCanvas). HP bar при повреждении. Методы: canBeDamagedBy(rawDmg), hit(rawDmg) — декремент HP, возврат true при уничтожении.
+
+ObstacleManager — async генерация мира в фазах: zone map → noise sampling → edge/spawn clearing → wave passability (_ensurePassability — BFS находит недостижимые зоны, прокладывает проходы шириной PASSAGE_WIDTH) → создание объектов → spatial hash → nav grid (48px cells, Uint8Array, 0=walkable/1=blocked для танка радиусом 22). Методы:
+
+    findPath(sx,sy,tx,ty,maxNodes) — A* с binary min-heap, 8 направлений, octile distance heuristic, бюджет 600–800 нод. Возвращает массив {x,y} waypoints или null. Path smoothing через line-of-sight skip.
+    hasDirectPath(x1,y1,x2,y2) — проверка прямой проходимости по nav grid
+    _updateNavGridAround(obs) — локальное обновление при уничтожении препятствия
+    collideCircle(cx,cy,cr) — push-out коллизия танка с препятствиями
+    collideBullet(bx,by,br) — проверка попадания пули
+    isPositionClear(x,y,r) — свободна ли позиция
+    destroyObstacle(obs) — убирает из spatial, обновляет nav grid
+    draw, drawMinimap, update(dt) (dead obstacles animation)
+
+npcAI.js — класс NPCAI. Двухслойная навигация:
+
+Слой 1: A* waypoint pathfinding. Поля: _waypoints, _waypointIdx, _pathTimer (staggered 0.8–1.2s), _useWaypoint. При attack/alert: каждые ~1s проверяет hasDirectPath к цели; если заблокирован — вызывает findPath, хранит waypoints. _getWaypointAngle() возвращает угол к текущему waypoint, автопереход к следующему при dist<40.
+
+Слой 2: Локальное probe-based avoidance. 9 проб в конусе ±55°, длина 60+speed×0.3. Для каждой блокированной пробы вычисляется push-вектор (distWeight × centerWeight). Вектор сглаживается через smoothRate=3.0 (lerp). _blendWithAvoidance — подмешивает avoidance к desired angle, cap strength=0.7.
+
+State machine: attack (ищет видимую цель → turret aim → fire при tolerance; подход/отход/strafe по дистанции; waypoints если дальше 150), alert (поворот к hitAlertAngle, path к источнику удара), wander (random angle drift + gravity к игроку 0.15). Smooth steering: lerpAngle с steerSpeed (attack 5, wander 3). Body angle lerp dt×6. World bounds reflection. Hard collision через collideCircle(20). Stuck detection (0.5s) → random turn + force re-path.
+
+ui.js — класс UIManager. Создаёт кнопки (START/LOAD/SAVE/RESTART) в #mainMenu. Callbacks: onStart, onContinue, onRestart, onSave, onLoad, onCloseUpgrade, onUpgradeStat. showMainMenu(isPaused, hasSave) — переключает текст START↔CONTINUE, показывает/скрывает кнопки. showUpgradeScreen(tank) — строит карточки для 8 статов с визуальным стилем, max-индикаторами, click handlers. drawHUD(ctx, playerTank) — рисует на canvas: верхний-левый блок (XP/Kills/Level/SkillPoints), нижний-левый (Speed/Armor/Damage+crit info), нижний-правый подсказки (RMB — Upgrade menu, зелёный если есть SP; Shift — Speed up; Ctrl — Slow down).
+
+game.js — класс Game. Ядро игры.
+
+    Состояния: menu, loading, playing, paused, dead, upgrade
+    Конструктор: canvas, ctx, InputManager, UIManager, EffectsManager, все callbacks (start/continue/restart/save/load/escape/upgrade). showMainMenu при старте. _lastTime = performance.now() перед первым _loop.
+    Save/Load: localStorage key tankGame_save. Сериализация: version, timestamp, terrainSeed, worldW/H, player (serialize), npcs, obstacleState (только повреждённые/уничтоженные, Infinity hp → -1).
+    _startGame: worldW = viewW × WORLD_MULTIPLIER. Seed → Perlin.seed → Terrain → ObstacleManager.generateAsync с progress callback → spawn player в центре → spawn INITIAL_NPC.
+    _loadGame: восстанавливает terrain/obstacles по тому же seed, применяет obstacle damage state, десериализует player + NPCs, дополняет NPC до INITIAL_NPC.
+    _loop(time): requestAnimationFrame, dt capped at 0.05s. Вызывает _update при playing, _draw если не loading.
+    _update(dt):
+        Проверка смерти игрока → сохраняет _playerDeathStats и _killerStats (по lastHitById) → state = dead
+        _handlePlayerInput: WASD movement с pixel speed, Shift/Ctrl меняют currentMoveSpeed, world bounds clamp, obstacle collideCircle, turret aim по мыши, fire при mouseDown
+        NPC AI update (передаёт obstacles)
+        Все tank.update(dt)
+        Bullets: update → world bounds → obstacle hit (canBeDamagedBy → hit → destroyObstacle) → tank hit (getFinalDamage с armor, onHitBy, takeDamage, damage number, при убийстве: calcXPReward → addXP → kills++ → XP popup → npcAutoUpgrade)
+        Dead tanks cleanup
+        Obstacle update (destroy animations)
+        NPC spawn (while timer ≤ 0)
+        Right-click → upgrade screen (если есть SP)
+        Effects update
+        Camera center on player
+        Terrain cleanup каждые 5s
+        Autosave каждые 30s
+    _npcAutoUpgrade: random shuffle 8 статов, apply пока есть SP
+    _draw: terrain → obstacles → world bounds → dead tanks → bullets → NPC tanks → player tank → effects → minimap → HUD → death screen overlay / pause overlay
+    _drawDeathScreen: «DESTROYED» заголовок, kills/level summary, сравнительная таблица 9 строк (HP/Armor/Damage/Speed/FireRate/CritChance/CritMulti/Regen/Kills) — YOU vs KILLER, бо́льшее значение зелёным, меньшее красным
+    _drawMinimap: 160×120, obstacles (через drawMinimap), камера rect, танки (зелёный=player, красный=NPC)
+
+Ключевые механики
+
+XP и прокачка. XP = victimPower/killerPower. Power = произведение (stat+1) по всем 8 статам. XP threshold = 1 → при накоплении ≥1 → skill point + level up + full heal. Правый клик открывает upgrade menu. 8 статов, каждый с фиксированным приростом за SP.
+
+NPC scaling. initAsNPC берёт параметры игрока, для каждого стата выбирает random в диапазоне [playerVal×0.4 .. playerVal×maxMul], clamped к min/max. NPC автоматически тратят SP после kill.
+
+Препятствия. 4 типа: wood (5 hits, any damage, R 18), stone (5 hits, dmg≥1000, R 22), metal (5 hits, dmg≥10000, R 20), cliff (неразрушимый, R 24). Zones определяют тип в регионе. Passability гарантируется BFS+carving. Nav grid обновляется при уничтожении.
+
+Навигация NPC. Двухслойная: A* по nav grid (48px cells, 8-directional, octile heuristic, budget 800 nodes, path smoothing LOS) + локальные пробы (9 лучей, 55° полуконус). A* запрашивается раз в ~1s, только если прямой путь заблокирован. Stuck detection перезапрашивает path.
+
+Управление. WASD — движение, мышь — прицеливание, ЛКМ — стрельба, ПКМ — upgrade menu, Shift — ускорение, Ctrl — замедление, Escape — пауза/меню.
+Важные технические детали
+
+    _lastTime инициализируется в конструкторе Game до первого _loop, чтобы избежать огромного dt на первом кадре
+    _saveTimer = 30 сбрасывается в _startGame и _loadGame
+    Guard if (!this.spatial) return [] в _getNearby
+    _cacheOx/_cacheOy инициализируются в конструкторе Obstacle до _bakeCanvas()
+    mainMenu по умолчанию display:flex, upgradeScreen — display:none
+    Obstacle canvas кэшируется и пересоздаётся только при hit (изменение HP)
+
+Все 15 файлов с полным исходным кодом приложены ниже. Внимательно изучи каждый файл перед доработкой.
+
+
+Теперь начинаем доработки игры, в процессе доработки выводи полный код измененных файлов.
+
