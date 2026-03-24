@@ -6,7 +6,6 @@ const Perlin = (function() {
         [0,1,1],[0,-1,1],[0,1,-1],[0,-1,-1]
     ];
     let seeded = false;
-
     function seed(s) {
         const p = new Uint8Array(256);
         for (let i = 0; i < 256; i++) p[i] = i;
@@ -18,18 +17,13 @@ const Perlin = (function() {
         for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
         seeded = true;
     }
-
     function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
     function dot3(g, x, y) { return g[0] * x + g[1] * y; }
-
     function noise2D(x, y) {
         if (!seeded) seed(42);
-        const X = Math.floor(x) & 255;
-        const Y = Math.floor(y) & 255;
-        const xf = x - Math.floor(x);
-        const yf = y - Math.floor(y);
-        const u = fade(xf);
-        const v = fade(yf);
+        const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+        const xf = x - Math.floor(x), yf = y - Math.floor(y);
+        const u = fade(xf), v = fade(yf);
         const gi00 = perm[X + perm[Y]] % 12;
         const gi01 = perm[X + perm[Y + 1]] % 12;
         const gi10 = perm[X + 1 + perm[Y]] % 12;
@@ -42,7 +36,6 @@ const Perlin = (function() {
         const nx1 = n01 + u * (n11 - n01);
         return nx0 + v * (nx1 - nx0);
     }
-
     function fbm(x, y, octaves, persistence) {
         let total = 0, frequency = 1, amplitude = 1, maxVal = 0;
         for (let i = 0; i < octaves; i++) {
@@ -53,6 +46,5 @@ const Perlin = (function() {
         }
         return total / maxVal;
     }
-
     return { seed, noise2D, fbm };
 })();

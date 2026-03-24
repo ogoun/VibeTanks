@@ -1,9 +1,6 @@
 const Utils = {
     clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); },
-    dist(x1, y1, x2, y2) {
-        const dx = x2 - x1, dy = y2 - y1;
-        return Math.sqrt(dx * dx + dy * dy);
-    },
+    dist(x1, y1, x2, y2) { const dx = x2 - x1, dy = y2 - y1; return Math.sqrt(dx * dx + dy * dy); },
     angleBetween(x1, y1, x2, y2) { return Math.atan2(y2 - y1, x2 - x1); },
     angleDiff(a, b) {
         let d = b - a;
@@ -18,10 +15,7 @@ const Utils = {
         return Math.floor(Math.random() * (steps + 1)) * step;
     },
     lerp(a, b, t) { return a + (b - a) * t; },
-    lerpAngle(a, b, t) {
-        let d = Utils.angleDiff(a, b);
-        return a + d * t;
-    },
+    lerpAngle(a, b, t) { let d = Utils.angleDiff(a, b); return a + d * t; },
     lerpColor(c1, c2, t) {
         t = Utils.clamp(t, 0, 1);
         return [
@@ -48,10 +42,7 @@ const Utils = {
         const purple = [160, 50, 220];
         const gold = [240, 200, 50];
         if (tlv < 0.1) return grey;
-        if (tlv <= 0.5) {
-            const t = (tlv - 0.1) / 0.4;
-            return Utils.lerpColor(grey, purple, t);
-        }
+        if (tlv <= 0.5) { const t = (tlv - 0.1) / 0.4; return Utils.lerpColor(grey, purple, t); }
         const t = (tlv - 0.5) / 0.5;
         return Utils.lerpColor(purple, gold, t);
     },
