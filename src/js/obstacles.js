@@ -43,7 +43,11 @@ class Obstacle {
         this._cachedHpState = this.hp;
         this._cacheOx = 0;
         this._cacheOy = 0;
-        this._bakeCanvas();
+        // Cliff bake is deferred to RockFormation; non-cliffs bake immediately
+        this.formationId = -1; // -1 = not part of any formation
+        if (type !== ObsType.CLIFF) {
+            this._bakeCanvas();
+        }
     }
 
     canBeDamagedBy(bulletRawDamage) {
@@ -165,26 +169,21 @@ class Obstacle {
     }
 
     _drawTree(ctx, r, dmgT) {
-        // Trunk
         const trunkW = r * 0.4, trunkH = r * 0.7;
         const bark = this._lc([100, 70, 35], [60, 40, 20], dmgT);
         ctx.fillStyle = `rgb(${bark[0]},${bark[1]},${bark[2]})`;
         ctx.fillRect(-trunkW / 2, -trunkH / 4, trunkW, trunkH);
-        // Shadow under canopy
         ctx.fillStyle = 'rgba(0,0,0,0.12)';
         ctx.beginPath(); ctx.ellipse(0, r * 0.35, r * 0.7, r * 0.25, 0, 0, Math.PI * 2); ctx.fill();
-        // Canopy
         const canopyR = r * 0.95;
         const green = this._lc([35, 125, 35], [25, 70, 20], dmgT);
         ctx.fillStyle = `rgb(${green[0]},${green[1]},${green[2]})`;
         ctx.beginPath(); ctx.arc(0, -r * 0.15, canopyR, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = `rgba(${Math.max(0, green[0] - 20)},${Math.max(0, green[1] - 20)},${Math.max(0, green[2] - 10)},0.5)`;
         ctx.lineWidth = 1.5; ctx.stroke();
-        // Highlight
         const light = this._lc([55, 155, 45], [35, 95, 30], dmgT);
         ctx.fillStyle = `rgba(${light[0]},${light[1]},${light[2]},0.35)`;
         ctx.beginPath(); ctx.arc(-canopyR * 0.25, -r * 0.35, canopyR * 0.45, 0, Math.PI * 2); ctx.fill();
-        // Dark side
         ctx.fillStyle = 'rgba(0,0,0,0.12)';
         ctx.beginPath(); ctx.arc(canopyR * 0.2, r * 0.05, canopyR * 0.55, 0, Math.PI * 2); ctx.fill();
     }
@@ -193,23 +192,19 @@ class Obstacle {
         const fill = this._lc(baseCol, darkCol, dmgT);
         const stroke = [Math.max(0, fill[0] - 30), Math.max(0, fill[1] - 30), Math.max(0, fill[2] - 30)];
         const s = r * 1.7;
-        // Shadow
         ctx.fillStyle = 'rgba(0,0,0,0.25)';
         ctx.fillRect(-s / 2 + 3, -s / 2 + 4, s, s);
-        // Body
         ctx.fillStyle = `rgb(${fill[0]},${fill[1]},${fill[2]})`;
         ctx.fillRect(-s / 2, -s / 2, s, s);
         ctx.strokeStyle = `rgb(${stroke[0]},${stroke[1]},${stroke[2]})`;
         ctx.lineWidth = 2;
         ctx.strokeRect(-s / 2, -s / 2, s, s);
-        // Cross straps
         ctx.strokeStyle = accentColor;
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.moveTo(-s / 2, 0); ctx.lineTo(s / 2, 0);
         ctx.moveTo(0, -s / 2); ctx.lineTo(0, s / 2);
         ctx.stroke();
-        // Corner rivets
         ctx.fillStyle = accentColor;
         const offset = s / 2 - 4;
         for (let dx = -1; dx <= 1; dx += 2)
@@ -218,7 +213,6 @@ class Obstacle {
                 ctx.arc(dx * offset, dy * offset, 2, 0, Math.PI * 2);
                 ctx.fill();
             }
-        // Question mark
         ctx.fillStyle = 'rgba(255,255,255,0.55)';
         ctx.font = `bold ${Math.round(s * 0.45)}px Arial`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -235,6 +229,183 @@ class Obstacle {
 }
 
 // ============================================================
+// RockFormation — visual-only merged rendering of cliff clusters
+// Collision stays on individual Obstacle circles (unchanged).
+// ============================================================
+class RockFormation {
+    constructor(cliffs, seed) {
+        this.cliffs = cliffs;  // array of Obstacle refs (type CLIFF)
+        this.seed = seed;
+
+        // Compute world-space bounding box
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const c of cliffs) {
+            const r = c.radius;
+            if (c.x - r < minX) minX = c.x - r;
+            if (c.y - r < minY) minY = c.y - r;
+            if (c.x + r > maxX) maxX = c.x + r;
+            if (c.y + r > maxY) maxY = c.y + r;
+        }
+        const pad = 20; // extra padding for shadow + outline
+        this.worldLeft = minX - pad;
+        this.worldTop  = minY - pad;
+        this.worldRight  = maxX + pad;
+        this.worldBottom = maxY + pad;
+        this.canvasW = Math.ceil(this.worldRight - this.worldLeft);
+        this.canvasH = Math.ceil(this.worldBottom - this.worldTop);
+        this._cachedCanvas = null;
+        this._bake();
+    }
+
+    _bake() {
+        const w = this.canvasW, h = this.canvasH;
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
+
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        const rng = _obsSeedRng(this.seed * 37 + 11);
+
+        // Helper: convert world coords to local canvas coords
+        const lx = (wx) => wx - this.worldLeft;
+        const ly = (wy) => wy - this.worldTop;
+
+        // --- Layer 1: Drop shadow ---
+        ctx.fillStyle = 'rgba(0,0,0,0.30)';
+        ctx.beginPath();
+        for (const cliff of this.cliffs) {
+            ctx.moveTo(lx(cliff.x) + cliff.radius + 5, ly(cliff.y) + 6);
+            ctx.arc(lx(cliff.x) + 5, ly(cliff.y) + 6, cliff.radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        // --- Layer 2: Base rock body (union of circles) ---
+        // Draw all circles as a single filled region
+        ctx.fillStyle = 'rgb(62,58,55)';
+        ctx.beginPath();
+        for (const cliff of this.cliffs) {
+            ctx.moveTo(lx(cliff.x) + cliff.radius, ly(cliff.y));
+            ctx.arc(lx(cliff.x), ly(cliff.y), cliff.radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        // --- Layer 3: Outline only the outer boundary ---
+        // Use 'destination-over' trick: draw outline for each circle, then
+        // mask out interior overlaps by re-filling the body
+        ctx.save();
+        ctx.strokeStyle = 'rgb(42,38,35)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (const cliff of this.cliffs) {
+            ctx.moveTo(lx(cliff.x) + cliff.radius, ly(cliff.y));
+            ctx.arc(lx(cliff.x), ly(cliff.y), cliff.radius, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+        // Re-fill the interior to hide internal outlines (strokes between overlapping circles)
+        ctx.fillStyle = 'rgb(62,58,55)';
+        ctx.beginPath();
+        for (const cliff of this.cliffs) {
+            ctx.moveTo(lx(cliff.x) + cliff.radius - 1.5, ly(cliff.y));
+            ctx.arc(lx(cliff.x), ly(cliff.y), cliff.radius - 1.5, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.restore();
+
+        // --- Layer 4: Clip to formation shape for texture details ---
+        ctx.save();
+        ctx.beginPath();
+        for (const cliff of this.cliffs) {
+            ctx.moveTo(lx(cliff.x) + cliff.radius, ly(cliff.y));
+            ctx.arc(lx(cliff.x), ly(cliff.y), cliff.radius, 0, Math.PI * 2);
+        }
+        ctx.clip();
+
+        // Inner shadow gradient per cliff
+        for (const cliff of this.cliffs) {
+            const cx = lx(cliff.x), cy = ly(cliff.y), r = cliff.radius;
+            ctx.fillStyle = 'rgba(0,0,0,0.08)';
+            ctx.beginPath();
+            ctx.arc(cx + r * 0.15, cy + r * 0.15, r * 0.6, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Cracks across the whole formation
+        ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+        ctx.lineWidth = 1.5;
+        const numCracks = Math.min(this.cliffs.length * 4, 30);
+        for (let i = 0; i < numCracks; i++) {
+            const cliff = this.cliffs[Math.floor(rng() * this.cliffs.length)];
+            const cx = lx(cliff.x), cy = ly(cliff.y), r = cliff.radius;
+            const angle = rng() * Math.PI * 2;
+            const startR = r * (0.3 + rng() * 0.5);
+            const endR = r * (0.0 + rng() * 0.3);
+            const endAngle = angle + (rng() - 0.5) * 1.2;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(angle) * startR, cy + Math.sin(angle) * startR);
+            ctx.lineTo(cx + Math.cos(endAngle) * endR, cy + Math.sin(endAngle) * endR);
+            ctx.stroke();
+        }
+
+        // Strata lines crossing the formation
+        ctx.strokeStyle = 'rgba(80,75,68,0.35)';
+        ctx.lineWidth = 1.5;
+        const numStrata = 3 + Math.floor(rng() * 4);
+        for (let i = 0; i < numStrata; i++) {
+            const y = this.worldTop + (rng() * h);
+            const yLocal = y - this.worldTop;
+            ctx.beginPath();
+            ctx.moveTo(0, yLocal + (rng() - 0.5) * 4);
+            ctx.lineTo(w, yLocal + (rng() - 0.5) * 4);
+            ctx.stroke();
+        }
+
+        // Lichens
+        const numLichen = Math.min(this.cliffs.length * 2, 15);
+        for (let i = 0; i < numLichen; i++) {
+            const cliff = this.cliffs[Math.floor(rng() * this.cliffs.length)];
+            const cx = lx(cliff.x), cy = ly(cliff.y), r = cliff.radius;
+            ctx.fillStyle = `rgba(${120 + Math.floor(rng() * 30)},${130 + Math.floor(rng() * 30)},${50 + Math.floor(rng() * 20)},${0.12 + rng() * 0.12})`;
+            ctx.beginPath();
+            ctx.arc(cx + (rng() - 0.5) * r, cy + (rng() - 0.5) * r, 2 + rng() * 4, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Top-left highlight per cliff
+        for (const cliff of this.cliffs) {
+            const cx = lx(cliff.x), cy = ly(cliff.y), r = cliff.radius;
+            ctx.fillStyle = 'rgba(130,125,115,0.08)';
+            ctx.beginPath();
+            ctx.arc(cx - r * 0.2, cy - r * 0.25, r * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        ctx.restore(); // remove clip
+
+        this._cachedCanvas = c;
+    }
+
+    draw(ctx, camX, camY, viewW, viewH) {
+        if (!this._cachedCanvas) return;
+        const screenL = this.worldLeft - camX;
+        const screenT = this.worldTop - camY;
+        const screenR = this.worldRight - camX;
+        const screenB = this.worldBottom - camY;
+        if (screenR < 0 || screenL > viewW || screenB < 0 || screenT > viewH) return;
+        ctx.drawImage(this._cachedCanvas, screenL, screenT);
+    }
+
+    // For minimap: draw a simplified version
+    drawMini(ctx, scale, camX, camY) {
+        for (const cliff of this.cliffs) {
+            ctx.beginPath();
+            ctx.arc(cliff.x * scale, cliff.y * scale, Math.max(1, cliff.radius * scale), 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+}
+
+
+// ============================================================
 // ObstacleManager
 // ============================================================
 class ObstacleManager {
@@ -243,6 +414,7 @@ class ObstacleManager {
         this.worldH = worldH;
         this.obstacles = [];
         this.deadObstacles = [];
+        this.formations = [];  // RockFormation array
         this.spatialCell = CONST.OBS_SPATIAL_CELL;
         this.spatialCols = Math.ceil(worldW / this.spatialCell);
         this.spatialRows = Math.ceil(worldH / this.spatialCell);
@@ -320,6 +492,9 @@ class ObstacleManager {
         const totalCells = cols * rows;
         let lastYieldAt = 0;
 
+        // We need to track which grid cells have cliffs for formation grouping
+        const cliffGrid = new Int32Array(cols * rows).fill(-1); // maps grid cell -> obstacle index
+
         for (let gy = 0; gy < rows; gy++) {
             for (let gx = 0; gx < cols; gx++) {
                 const idx = gy * cols + gx;
@@ -335,17 +510,66 @@ class ObstacleManager {
                 const verts = this._makeCliffVerts(radius, seedCounter);
                 const rotation = _obsSeedRng(seedCounter * 53 + 3)() * Math.PI * 2;
 
+                const obsIdx = this.obstacles.length;
                 this.obstacles.push(new Obstacle(
-                    wx + ofx, wy + ofy, ObsType.CLIFF,
-                    radius, verts, rotation, seedCounter
+                    wx + ofx, wy + ofy, ObsType.CLIFF, radius, verts, rotation, seedCounter
                 ));
+                cliffGrid[idx] = obsIdx;
                 seedCounter++;
             }
             if (builtCount - lastYieldAt > totalCells * 0.05) {
                 lastYieldAt = builtCount;
-                const pct = 55 + Math.round((builtCount / totalCells) * 20);
+                const pct = 55 + Math.round((builtCount / totalCells) * 15);
                 if (onProgress) onProgress('Building rocks...', pct);
                 await this._yieldFrame();
+            }
+        }
+
+        // Phase 4b: Group cliffs into formations using flood-fill on grid
+        if (onProgress) onProgress('Merging rock formations...', 72);
+        await this._yieldFrame();
+
+        const visited = new Uint8Array(cols * rows);
+        let formationSeed = 1;
+
+        for (let gy = 0; gy < rows; gy++) {
+            for (let gx = 0; gx < cols; gx++) {
+                const idx = gy * cols + gx;
+                if (visited[idx] || cliffGrid[idx] < 0) continue;
+
+                // Flood-fill to find connected cliff cluster (8-connected)
+                const cluster = [];
+                const queue = [idx];
+                visited[idx] = 1;
+                while (queue.length > 0) {
+                    const ci = queue.pop();
+                    cluster.push(cliffGrid[ci]);
+                    const cx = ci % cols, cy2 = (ci - cx) / cols;
+                    for (let ddy = -1; ddy <= 1; ddy++) {
+                        for (let ddx = -1; ddx <= 1; ddx++) {
+                            if (ddx === 0 && ddy === 0) continue;
+                            const nx = cx + ddx, ny = cy2 + ddy;
+                            if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+                            const ni = ny * cols + nx;
+                            if (!visited[ni] && cliffGrid[ni] >= 0) {
+                                visited[ni] = 1;
+                                queue.push(ni);
+                            }
+                        }
+                    }
+                }
+
+                if (cluster.length >= 2) {
+                    // Merge into a formation
+                    const cliffObs = cluster.map(i => this.obstacles[i]);
+                    const fid = this.formations.length;
+                    for (const obs of cliffObs) obs.formationId = fid;
+                    this.formations.push(new RockFormation(cliffObs, formationSeed));
+                    formationSeed++;
+                } else {
+                    // Lone cliff: bake its own canvas
+                    this.obstacles[cluster[0]]._bakeCanvas();
+                }
             }
         }
 
@@ -353,15 +577,12 @@ class ObstacleManager {
         if (onProgress) onProgress('Planting trees...', 78);
         await this._yieldFrame();
 
-        // Build spatial first so isPositionClear works for trees
         this._buildSpatial();
-
         const initialTrees = Math.min(CONST.TREE_MAX_COUNT, Math.floor(this.obstacles.length * 0.25));
         for (let i = 0; i < initialTrees; i++) {
             this._spawnTreeInternal();
         }
 
-        // Rebuild spatial after adding trees
         if (onProgress) onProgress('Building spatial index...', 88);
         await this._yieldFrame();
         this._buildSpatial();
@@ -388,7 +609,6 @@ class ObstacleManager {
         return verts;
     }
 
-    // Spawn a tree anywhere valid (used during generation)
     _spawnTreeInternal() {
         const margin = 80;
         for (let attempt = 0; attempt < 30; attempt++) {
@@ -404,20 +624,16 @@ class ObstacleManager {
         return null;
     }
 
-    // Grow trees outside camera view (called from game update)
     growTrees(dt, camX, camY, viewW, viewH) {
         this.treeGrowTimer -= dt;
         if (this.treeGrowTimer > 0) return;
         this.treeGrowTimer = CONST.TREE_GROW_INTERVAL;
         if (this.getTreeCount() >= CONST.TREE_MAX_COUNT) return;
-
         const margin = 80;
         for (let attempt = 0; attempt < 20; attempt++) {
             const x = Utils.randomRange(margin, this.worldW - margin);
             const y = Utils.randomRange(margin, this.worldH - margin);
-            // Must be outside camera view
-            if (x > camX - 100 && x < camX + viewW + 100 &&
-                y > camY - 100 && y < camY + viewH + 100) continue;
+            if (x > camX - 100 && x < camX + viewW + 100 && y > camY - 100 && y < camY + viewH + 100) continue;
             if (this.isPositionClear(x, y, CONST.TREE_R + 8)) {
                 const r = CONST.TREE_R + Math.random() * 6;
                 const obs = new Obstacle(x, y, ObsType.TREE, r, [], 0, Math.floor(Math.random() * 99999));
@@ -429,7 +645,6 @@ class ObstacleManager {
         }
     }
 
-    // Spawn a box of given type, checking for clear position away from tanks
     spawnBox(type, tanks) {
         const margin = 100;
         let r;
@@ -441,8 +656,6 @@ class ObstacleManager {
             const x = Utils.randomRange(margin, this.worldW - margin);
             const y = Utils.randomRange(margin, this.worldH - margin);
             if (!this.isPositionClear(x, y, r + 8)) continue;
-
-            // No tanks nearby
             let tankNearby = false;
             if (tanks) {
                 for (let i = 0; i < tanks.length; i++) {
@@ -452,14 +665,11 @@ class ObstacleManager {
                 }
             }
             if (tankNearby) continue;
-
-            // Pick bonus
             let bonusList;
             if (type === ObsType.BOX_WOOD) bonusList = WOOD_BONUSES;
             else if (type === ObsType.BOX_IRON) bonusList = IRON_BONUSES;
             else bonusList = PLAT_BONUSES;
             const bonusType = bonusList[Math.floor(Math.random() * bonusList.length)];
-
             const obs = new Obstacle(x, y, type, r, [], 0, Math.floor(Math.random() * 99999));
             obs.bonusType = bonusType;
             this.obstacles.push(obs);
@@ -487,6 +697,63 @@ class ObstacleManager {
         for (let i = 0; i < this.obstacles.length; i++)
             if (this.obstacles[i].alive && this.obstacles[i].type === ObsType.TREE) count++;
         return count;
+    }
+
+    // ========== Draw ==========
+    draw(ctx, camX, camY, viewW, viewH) {
+        // 1. Draw rock formations (merged cliff clusters)
+        for (let i = 0; i < this.formations.length; i++) {
+            this.formations[i].draw(ctx, camX, camY, viewW, viewH);
+        }
+
+        // 2. Draw individual obstacles (lone cliffs, trees, boxes)
+        for (let i = 0; i < this.obstacles.length; i++) {
+            const obs = this.obstacles[i];
+            if (!obs.alive) continue;
+            // Skip cliffs that are part of a formation (already drawn above)
+            if (obs.type === ObsType.CLIFF && obs.formationId >= 0) continue;
+            if (!obs._cachedCanvas) continue;
+
+            const sx = obs.x - obs._cacheOx - camX;
+            const sy = obs.y - obs._cacheOy - camY;
+            // Frustum cull
+            if (sx + obs._cachedCanvas.width < 0 || sx > viewW ||
+                sy + obs._cachedCanvas.height < 0 || sy > viewH) continue;
+            ctx.drawImage(obs._cachedCanvas, sx, sy);
+        }
+
+        // 3. Draw dead obstacle fade-outs
+        for (let i = 0; i < this.deadObstacles.length; i++) {
+            const obs = this.deadObstacles[i];
+            if (!obs._cachedCanvas) continue;
+            const alpha = Math.max(0, obs.destroyTimer / 0.6);
+            if (alpha <= 0) continue;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            const sx = obs.x - obs._cacheOx - camX;
+            const sy = obs.y - obs._cacheOy - camY;
+            ctx.drawImage(obs._cachedCanvas, sx, sy);
+            ctx.restore();
+        }
+    }
+
+    // Called every frame to update dead obstacle timers
+    update(dt) {
+        for (let i = this.deadObstacles.length - 1; i >= 0; i--) {
+            this.deadObstacles[i].destroyTimer -= dt;
+            if (this.deadObstacles[i].destroyTimer <= 0) {
+                this.deadObstacles[i] = this.deadObstacles[this.deadObstacles.length - 1];
+                this.deadObstacles.pop();
+            }
+        }
+    }
+
+    destroyObstacle(obs) {
+        obs.alive = false;
+        obs.destroyTimer = 0.6;
+        this.deadObstacles.push(obs);
+        if (this.spatial) this._spatialRemove(obs);
+        if (this.navGrid) this._updateNavGridAround(obs);
     }
 
     // ========== Navigation grid ==========
@@ -536,7 +803,6 @@ class ObstacleManager {
         const sr2 = Utils.clamp(Math.floor(sy / cs), 0, rows - 1);
         const tc2 = Utils.clamp(Math.floor(tx / cs), 0, cols - 1);
         const tr2 = Utils.clamp(Math.floor(ty / cs), 0, rows - 1);
-
         const startIdx = sr2 * cols + sc2;
         const endIdx = tr2 * cols + tc2;
         if (this.navGrid[startIdx] === 1 || this.navGrid[endIdx] === 1) return null;
@@ -559,11 +825,14 @@ class ObstacleManager {
             }
         }
         function heapPop() {
-            const top = heapArr[0]; const last = heapArr.pop();
+            const top = heapArr[0];
+            const last = heapArr.pop();
             if (heapArr.length > 0) {
-                heapArr[0] = last; let i = 0;
+                heapArr[0] = last;
+                let i = 0;
                 while (true) {
-                    let s = i; const l = 2 * i + 1, r = 2 * i + 2;
+                    let s = i;
+                    const l = 2 * i + 1, r = 2 * i + 2;
                     if (l < heapArr.length && heapArr[l].f < heapArr[s].f) s = l;
                     if (r < heapArr.length && heapArr[r].f < heapArr[s].f) s = r;
                     if (s === i) break;
@@ -726,6 +995,7 @@ class ObstacleManager {
                             cq.push(cn[i]);
                         }
                 }
+
                 const parentArr = new Int32Array(total).fill(-1);
                 const bq = [start];
                 parentArr[start] = start;
@@ -772,8 +1042,7 @@ class ObstacleManager {
         const n = this.spatialCols * this.spatialRows;
         this.spatial = new Array(n);
         for (let i = 0; i < n; i++) this.spatial[i] = [];
-        for (const obs of this.obstacles)
-            if (obs.alive) this._spatialInsert(obs);
+        for (const obs of this.obstacles) if (obs.alive) this._spatialInsert(obs);
     }
 
     _spatialInsert(obs) {
@@ -864,11 +1133,12 @@ class ObstacleManager {
         }
         return null;
     }
-	
+
     collideBulletSwept(x0, y0, x1, y1, bulletRadius) {
         const dx = x1 - x0;
         const dy = y1 - y0;
         const segLen = Math.sqrt(dx * dx + dy * dy);
+
         if (segLen < 0.5) {
             const obs = this.collideBullet(x1, y1, bulletRadius);
             if (obs) {
@@ -878,6 +1148,7 @@ class ObstacleManager {
             }
             return null;
         }
+
         const midX = (x0 + x1) * 0.5;
         const midY = (y0 + y1) * 0.5;
         const queryR = segLen * 0.5 + bulletRadius + 50;
@@ -886,7 +1157,6 @@ class ObstacleManager {
         let bestT = segLen + 1;
         let bestObs = null;
         let bestNx = 0, bestNy = 0;
-
         const invLen = 1.0 / segLen;
         const ndx = dx * invLen;
         const ndy = dy * invLen;
@@ -906,12 +1176,12 @@ class ObstacleManager {
                 const disc = b2 * b2 - 4 * cVal;
                 let t;
                 if (disc >= 0) {
-                    t = (-b2 - Math.sqrt(disc)) * 0.5;
+                    t = (-b2 - Math.sqrt(disc)) / 2;
                     if (t < 0) t = 0;
                 } else {
                     t = closestT;
                 }
-                if (t < bestT && t <= segLen) {
+                if (t < bestT) {
                     bestT = t;
                     bestObs = obs;
                     const hx = x0 + ndx * t - obs.x;
@@ -924,73 +1194,11 @@ class ObstacleManager {
         }
 
         if (bestObs) {
-            return {
-                obs: bestObs,
-                hitX: x0 + ndx * bestT,
-                hitY: y0 + ndy * bestT,
-                nx: bestNx,
-                ny: bestNy
-            };
+            const hitX = x0 + ndx * bestT;
+            const hitY = y0 + ndy * bestT;
+            return { obs: bestObs, hitX, hitY, nx: bestNx, ny: bestNy };
         }
         return null;
-    }
-
-    destroyObstacle(obs) {
-        obs.alive = false;
-        obs.destroyTimer = 0.6;
-        if (this.spatial) this._spatialRemove(obs);
-        this.deadObstacles.push(obs);
-        if (this.navGrid) this._updateNavGridAround(obs);
-    }
-
-    update(dt) {
-        for (let i = this.deadObstacles.length - 1; i >= 0; i--) {
-            this.deadObstacles[i].destroyTimer -= dt;
-            if (this.deadObstacles[i].destroyTimer <= 0)
-                this.deadObstacles.splice(i, 1);
-        }
-    }
-
-    draw(ctx, camX, camY, viewW, viewH) {
-        const nearby = this._getNearby(camX + viewW / 2, camY + viewH / 2, Math.max(viewW, viewH));
-        for (let i = 0; i < nearby.length; i++) {
-            const obs = nearby[i];
-            if (!obs._cachedCanvas) continue;
-            const sx = obs.x - camX - obs._cacheOx;
-            const sy = obs.y - camY - obs._cacheOy;
-            if (sx > viewW + 50 || sx + obs._cachedCanvas.width < -50 ||
-                sy > viewH + 50 || sy + obs._cachedCanvas.height < -50) continue;
-            ctx.drawImage(obs._cachedCanvas, sx, sy);
-        }
-        // Draw dead obstacles (fade out)
-        for (let i = 0; i < this.deadObstacles.length; i++) {
-            const obs = this.deadObstacles[i];
-            if (!obs._cachedCanvas || obs.destroyTimer <= 0) continue;
-            const sx = obs.x - camX - obs._cacheOx;
-            const sy = obs.y - camY - obs._cacheOy;
-            ctx.save();
-            ctx.globalAlpha = obs.destroyTimer / 0.6;
-            ctx.drawImage(obs._cachedCanvas, sx, sy);
-            ctx.restore();
-        }
-    }
-
-    drawMinimap(ctx, mmX, mmY, mmW, mmH, worldW, worldH) {
-        const scaleX = mmW / worldW, scaleY = mmH / worldH;
-        for (let i = 0; i < this.obstacles.length; i++) {
-            const obs = this.obstacles[i];
-            if (!obs.alive) continue;
-            const px = mmX + obs.x * scaleX;
-            const py = mmY + obs.y * scaleY;
-            const pr = Math.max(1, obs.radius * scaleX);
-            if (obs.type === ObsType.CLIFF) ctx.fillStyle = 'rgba(80,75,70,0.6)';
-            else if (obs.type === ObsType.TREE) ctx.fillStyle = 'rgba(40,120,40,0.5)';
-            else if (obs.type === ObsType.BOX_WOOD) ctx.fillStyle = 'rgba(180,140,70,0.7)';
-            else if (obs.type === ObsType.BOX_IRON) ctx.fillStyle = 'rgba(140,155,175,0.7)';
-            else if (obs.type === ObsType.BOX_PLAT) ctx.fillStyle = 'rgba(210,210,225,0.8)';
-            else ctx.fillStyle = 'rgba(100,100,100,0.4)';
-            ctx.fillRect(px - pr, py - pr, pr * 2, pr * 2);
-        }
     }
 
     _yieldFrame() {
