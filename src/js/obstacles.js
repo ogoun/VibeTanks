@@ -804,21 +804,27 @@ class ObstacleManager {
     _getNearby(x, y, radius) {
         const result = [];
         if (!this.spatial) return result;
+        if (!this._qid) this._qid = 0;
+        this._qid++;
+        const qid = this._qid;
         const cs = this.spatialCell;
         const c0 = Math.max(0, Math.floor((x - radius) / cs));
         const c1 = Math.min(this.spatialCols - 1, Math.floor((x + radius) / cs));
         const r0 = Math.max(0, Math.floor((y - radius) / cs));
         const r1 = Math.min(this.spatialRows - 1, Math.floor((y + radius) / cs));
-        const seen = new Set();
-        for (let r = r0; r <= r1; r++)
+        for (let r = r0; r <= r1; r++) {
             for (let c = c0; c <= c1; c++) {
                 const arr = this.spatial[r * this.spatialCols + c];
                 if (!arr) continue;
                 for (let i = 0; i < arr.length; i++) {
                     const obs = arr[i];
-                    if (!seen.has(obs) && obs.alive) { seen.add(obs); result.push(obs); }
+                    if (obs._qid !== qid && obs.alive) {
+                        obs._qid = qid;
+                        result.push(obs);
+                    }
                 }
             }
+        }
         return result;
     }
 
@@ -855,6 +861,76 @@ class ObstacleManager {
             const obs = nearby[i];
             const d = Utils.dist(x, y, obs.x, obs.y);
             if (d < radius + obs.radius) return obs;
+        }
+        return null;
+    }
+	
+    collideBulletSwept(x0, y0, x1, y1, bulletRadius) {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const segLen = Math.sqrt(dx * dx + dy * dy);
+        if (segLen < 0.5) {
+            const obs = this.collideBullet(x1, y1, bulletRadius);
+            if (obs) {
+                const nx = x1 - obs.x, ny = y1 - obs.y;
+                const nl = Math.sqrt(nx * nx + ny * ny) || 1;
+                return { obs, hitX: x1, hitY: y1, nx: nx / nl, ny: ny / nl };
+            }
+            return null;
+        }
+        const midX = (x0 + x1) * 0.5;
+        const midY = (y0 + y1) * 0.5;
+        const queryR = segLen * 0.5 + bulletRadius + 50;
+        const nearby = this._getNearby(midX, midY, queryR);
+
+        let bestT = segLen + 1;
+        let bestObs = null;
+        let bestNx = 0, bestNy = 0;
+
+        const invLen = 1.0 / segLen;
+        const ndx = dx * invLen;
+        const ndy = dy * invLen;
+
+        for (let i = 0; i < nearby.length; i++) {
+            const obs = nearby[i];
+            const colR = bulletRadius + obs.radius;
+            const ocx = obs.x - x0;
+            const ocy = obs.y - y0;
+            const proj = ocx * ndx + ocy * ndy;
+            const closestT = Math.max(0, Math.min(segLen, proj));
+            const cx = x0 + ndx * closestT - obs.x;
+            const cy = y0 + ndy * closestT - obs.y;
+            if (cx * cx + cy * cy < colR * colR) {
+                const b2 = -2 * (ocx * ndx + ocy * ndy);
+                const cVal = ocx * ocx + ocy * ocy - colR * colR;
+                const disc = b2 * b2 - 4 * cVal;
+                let t;
+                if (disc >= 0) {
+                    t = (-b2 - Math.sqrt(disc)) * 0.5;
+                    if (t < 0) t = 0;
+                } else {
+                    t = closestT;
+                }
+                if (t < bestT && t <= segLen) {
+                    bestT = t;
+                    bestObs = obs;
+                    const hx = x0 + ndx * t - obs.x;
+                    const hy = y0 + ndy * t - obs.y;
+                    const hl = Math.sqrt(hx * hx + hy * hy) || 1;
+                    bestNx = hx / hl;
+                    bestNy = hy / hl;
+                }
+            }
+        }
+
+        if (bestObs) {
+            return {
+                obs: bestObs,
+                hitX: x0 + ndx * bestT,
+                hitY: y0 + ndy * bestT,
+                nx: bestNx,
+                ny: bestNy
+            };
         }
         return null;
     }
